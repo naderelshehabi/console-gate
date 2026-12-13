@@ -17,6 +17,12 @@ void run_hmac_tests(void) {
   cg_hex_encode(d, 32, hex);
   CHECK_STR(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 
+  /* The first byte must be shifted as unsigned, including when its high bit is set. */
+  const uint8_t binary[] = {0x80, 0xff, 0x01, 0x02};
+  cg_sha256(binary, sizeof(binary), d);
+  cg_hex_encode(d, 32, hex);
+  CHECK_STR(hex, "0d517894d3633e7ea7112350d74b90aa71f4c5bd610eca4c27fdaa95978d203a");
+
   /* HMAC-SHA256 RFC 4231 test case 2: key="Jefe", data="what do ya want for nothing?". */
   cg_hmac_sha256((const uint8_t *)"Jefe", 4, (const uint8_t *)"what do ya want for nothing?", 28, d);
   cg_hex_encode(d, 32, hex);
@@ -59,4 +65,25 @@ void run_hmac_tests(void) {
   CHECK(strstr(hdr, "X-CG-Nonce: n1\r\n") != NULL);
   CHECK(strstr(hdr, "X-CG-Ts: 1700000000000\r\n") != NULL);
   CHECK(strstr(hdr, "X-CG-Sig: 16470a7cbbfcb4fad91fb5d361c3e2786f88932047ddd1c76718c85dd1178374\r\n") != NULL);
+  char short_hdr[8];
+  CHECK_INT(cg_sign_request_headers(KEY, "POST", "/x", "", "n", "1",
+                                    short_hdr, sizeof(short_hdr)), -1);
+  CHECK_INT(short_hdr[0], '\0');
+  CHECK_INT(cg_sign(KEY, "METHOD-TOO-LONG-FOR-HTTP", "/x", "", "n", "1", sig2), -1);
+
+  const char *response_sig = "99069448a93382c9ae69799ee07c7df82ca8786779950cbcebae007dedb2fbb6";
+  CHECK_INT(cg_verify_response(KEY, "post", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}",
+                               "n1", "1700000000000", 200, "{\"ok\":true}", response_sig), 1);
+  CHECK_INT(cg_verify_response(KEY, "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":1}",
+                               "n1", "1700000000000", 200, "{\"ok\":true}", response_sig), 0);
+  CHECK_INT(cg_verify_response(KEY, "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}",
+                               "n2", "1700000000000", 200, "{\"ok\":true}", response_sig), 0);
+  CHECK_INT(cg_verify_response(KEY, "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}",
+                               "n1", "1700000000001", 200, "{\"ok\":true}", response_sig), 0);
+  CHECK_INT(cg_verify_response(KEY, "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}",
+                               "n1", "1700000000000", 201, "{\"ok\":true}", response_sig), 0);
+  CHECK_INT(cg_verify_response(KEY, "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}",
+                               "n1", "1700000000000", 200, "{\"ok\":false}", response_sig), 0);
+  CHECK_INT(cg_verify_response(KEY, "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}",
+                               "n1", "1700000000000", 200, "{\"ok\":true}", "bad"), 0);
 }

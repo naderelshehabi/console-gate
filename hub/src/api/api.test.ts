@@ -52,16 +52,30 @@ test('GATE1: WARNING then GRACE then LOCKED as quota is consumed via monotonic d
   try {
     const { token } = await pairAgent(h);
     // Consume 115 of 120 minutes -> 5 left -> WARNING (by quota).
-    let poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { minutesUsedDelta: 115 } });
+    let poll = await h.request('POST', '/api/v1/agent/poll', {
+      token, body: { minutesUsedDelta: 115, isPlaying: true },
+    });
     assert.equal(poll.json.effective.state, 'WARNING');
     assert.equal(poll.json.effective.reason, 'quota-end');
 
-    // Consume 4 more -> 1 left -> 60s -> GRACE.
-    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { minutesUsedDelta: 4 } });
-    assert.equal(poll.json.effective.state, 'GRACE');
+    // One minute remains; saving grace must not start early.
+    poll = await h.request('POST', '/api/v1/agent/poll', {
+      token, body: { minutesUsedDelta: 4, isPlaying: true },
+    });
+    assert.equal(poll.json.effective.state, 'WARNING');
 
-    // Consume the last minute -> LOCKED quota-exhausted.
-    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { minutesUsedDelta: 1 } });
+    // Exhaust the quota while playing: a full save countdown follows.
+    poll = await h.request('POST', '/api/v1/agent/poll', {
+      token, body: { minutesUsedDelta: 1, isPlaying: true },
+    });
+    assert.equal(poll.json.effective.state, 'GRACE');
+    assert.equal(poll.json.effective.secondsToNextBoundary, 60);
+    h.clock.advance(30_000);
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.state, 'GRACE');
+    assert.equal(poll.json.effective.secondsToNextBoundary, 30);
+    h.clock.advance(30_000);
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
     assert.equal(poll.json.effective.state, 'LOCKED');
     assert.equal(poll.json.effective.reason, 'quota-exhausted');
 
@@ -70,6 +84,116 @@ test('GATE1: WARNING then GRACE then LOCKED as quota is consumed via monotonic d
     const types = events.json.events.map((e: any) => e.type);
     assert.ok(types.includes('QUOTA_EXHAUSTED'));
     assert.ok(types.includes('DOWNTIME_ENFORCED'));
+  } finally {
+    await h.close();
+  }
+});
+
+test('schedule grace counts from the boundary and is visible to controllers', async () => {
+  const h = await makeHarness({ wall: Date.UTC(2024, 0, 3, 20, 59, 50) });
+  try {
+    const { token, consoleId } = await pairAgent(h);
+    let poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.secondsToNextBoundary, 10);
+    h.clock.advance(15_000);
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.state, 'GRACE');
+    assert.equal(poll.json.effective.secondsToNextBoundary, 55);
+    const controller = await h.request('GET', `/api/v1/consoles/${consoleId}`, { token });
+    assert.equal(controller.json.effective.state, 'GRACE');
+    h.clock.advance(55_000);
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.state, 'LOCKED');
+  } finally {
+    await h.close();
+  }
+});
+
+test('save grace is not granted after a stale heartbeat', async () => {
+  const h = await makeHarness({ wall: Date.UTC(2024, 0, 3, 20, 59, 50) });
+  try {
+    const { token } = await pairAgent(h);
+    await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    h.clock.advance(120_000);
+    let poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.state, 'LOCKED');
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: false } });
+    assert.equal(poll.json.effective.state, 'LOCKED');
+  } finally {
+    await h.close();
+  }
+});
+
+test('a first poll while already locked does not grant save grace', async () => {
+  const h = await makeHarness({ wall: Date.UTC(2024, 0, 3, 21, 0, 5) });
+  try {
+    const { token } = await pairAgent(h);
+    const poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.state, 'LOCKED');
+  } finally {
+    await h.close();
+  }
+});
+
+test('parent lock interrupts save grace immediately without renewing it on unlock', async () => {
+  const h = await makeHarness();
+  try {
+    const { token, consoleId } = await pairAgent(h);
+    await h.request('POST', '/api/v1/agent/poll', {
+      token, body: { minutesUsedDelta: 119, isPlaying: true },
+    });
+    let poll = await h.request('POST', '/api/v1/agent/poll', {
+      token, body: { minutesUsedDelta: 1, isPlaying: true },
+    });
+    assert.equal(poll.json.effective.state, 'GRACE');
+    await h.request('POST', `/api/v1/consoles/${consoleId}/lock`, { token, pin: '4242', body: {} });
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.reason, 'locked-by-parent');
+    await h.request('POST', `/api/v1/consoles/${consoleId}/unlock`, { token, pin: '4242', body: {} });
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.state, 'LOCKED');
+  } finally {
+    await h.close();
+  }
+});
+
+test('ending gameplay during save grace locks without granting a second grace', async () => {
+  const h = await makeHarness();
+  try {
+    const { token } = await pairAgent(h);
+    await h.request('POST', '/api/v1/agent/poll', {
+      token, body: { minutesUsedDelta: 119, isPlaying: true },
+    });
+    let poll = await h.request('POST', '/api/v1/agent/poll', {
+      token, body: { minutesUsedDelta: 1, isPlaying: true },
+    });
+    assert.equal(poll.json.effective.state, 'GRACE');
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: false } });
+    assert.equal(poll.json.effective.state, 'LOCKED');
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.state, 'LOCKED');
+  } finally {
+    await h.close();
+  }
+});
+
+test('bonus during save grace restores play when the schedule permits it', async () => {
+  const h = await makeHarness();
+  try {
+    const { token, consoleId } = await pairAgent(h);
+    await h.request('POST', '/api/v1/agent/poll', {
+      token, body: { minutesUsedDelta: 119, isPlaying: true },
+    });
+    let poll = await h.request('POST', '/api/v1/agent/poll', {
+      token, body: { minutesUsedDelta: 1, isPlaying: true },
+    });
+    assert.equal(poll.json.effective.state, 'GRACE');
+    await h.request('POST', `/api/v1/consoles/${consoleId}/grant`, {
+      token, pin: '4242', body: { minutes: 15 },
+    });
+    poll = await h.request('POST', '/api/v1/agent/poll', { token, body: { isPlaying: true } });
+    assert.equal(poll.json.effective.state, 'WARNING');
+    assert.equal(poll.json.effective.quotaRemainingMin, 15);
   } finally {
     await h.close();
   }

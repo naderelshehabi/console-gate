@@ -37,6 +37,23 @@ export function sign(
   return createHmac('sha256', key).update(canonicalString(method, path, rawBody, nonce, ts), 'utf8').digest('hex');
 }
 
+export function signResponse(
+  signingKeyHex: string,
+  method: string,
+  path: string,
+  requestBody: string,
+  nonce: string,
+  ts: string,
+  status: number,
+  responseBody: string,
+): string {
+  const canonical = [
+    'CG-RESPONSE-V1', method.toUpperCase(), path, bodyHashHex(requestBody), nonce,
+    ts, String(status), bodyHashHex(responseBody),
+  ].join('\n');
+  return createHmac('sha256', Buffer.from(signingKeyHex, 'hex')).update(canonical, 'utf8').digest('hex');
+}
+
 export function verifySignature(
   signingKeyHex: string,
   method: string,
@@ -46,6 +63,7 @@ export function verifySignature(
   ts: number | string,
   presentedSigHex: string,
 ): boolean {
+  if (!/^[0-9a-f]{64}$/i.test(presentedSigHex ?? '')) return false;
   const expected = Buffer.from(sign(signingKeyHex, method, path, rawBody, nonce, ts), 'hex');
   let presented: Buffer;
   try {

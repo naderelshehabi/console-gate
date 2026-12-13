@@ -22,6 +22,9 @@ typedef struct {
 
 void cg_warn_init(cg_warn_state *w, const long *thresholds_min, int count);
 
+/* Replace the configured thresholds when they change, re-arming warnings. */
+void cg_warn_configure(cg_warn_state *w, const long *thresholds_min, int count);
+
 /* Reset fired flags — call when the budget grows (bonus granted) or a new day/
  * session starts, so warnings can fire again. */
 void cg_warn_reset(cg_warn_state *w);

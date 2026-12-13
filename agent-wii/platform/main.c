@@ -108,13 +108,14 @@ static int do_poll(cg_store *s, long minutes_delta, cg_poll_response *out) {
   req.local_utc_guess = platform_local_time_ms();
   req.state = NULL;
   req.agent_version = AGENT_VERSION;
+  req.is_playing = -1;
   char body[256];
   if (cg_proto_build_poll(&req, body, sizeof(body)) < 0) return -1;
 
   char resp[2048];
   int status = hub_request(s, "POST", "/api/v1/agent/poll", body, NULL, resp, sizeof(resp));
   if (status == 200) {
-    cg_proto_parse_poll(resp, out);
+    if (!cg_proto_parse_poll(resp, out)) return -1;
     cg_agent_update_high_water(&s->high_water_utc_ms, out->authoritative_utc_ms);
     /* Apply + ack any queued commands. */
     for (int i = 0; i < out->command_count; i++) {

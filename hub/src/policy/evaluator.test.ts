@@ -48,9 +48,15 @@ test('WARNING when quota nearly exhausted (by quota)', () => {
   assert.equal(e.quotaRemainingMin, 5);
 });
 
-test('GRACE inside the grace window', () => {
+test('one minute before quota exhaustion is WARNING, not save grace', () => {
   const e = evaluate(base({ minutesUsed: 119 })); // 1 min left = 60s <= grace 60
-  assert.equal(e.state, 'GRACE');
+  assert.equal(e.state, 'WARNING');
+});
+
+test('schedule countdown accounts for seconds and fractional seconds', () => {
+  const e = evaluate(base({ now: Date.UTC(2024, 0, 3, 20, 59, 59, 500) }));
+  assert.equal(e.state, 'WARNING');
+  assert.equal(e.secondsToNextBoundary, 1);
 });
 
 test('LOCKED outside any window', () => {

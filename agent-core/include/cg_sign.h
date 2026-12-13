@@ -18,4 +18,10 @@ int cg_sign_request_headers(const char *key_hex, const char *method, const char 
                             const char *body, const char *nonce, const char *ts,
                             char *out, int outlen);
 
+/* Authenticate a Hub response against the exact signed request and status.
+ * Returns 1 only for a valid MAC, otherwise 0. */
+int cg_verify_response(const char *key_hex, const char *method, const char *path,
+                       const char *request_body, const char *nonce, const char *ts,
+                       int status, const char *response_body, const char *response_sig);
+
 #endif /* CG_SIGN_H */

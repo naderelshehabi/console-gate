@@ -1,21 +1,34 @@
 # 04 — Xbox 360 Agent (JTAG/RGH)
 
-> **Implementation status (Phase 4 — logic complete + tested).** Split like the Wii agent: the in-game decision logic is host-tested in [`agent-core/`](../../agent-core) — `cg_enforce` (graduated-warning fire-once scheduler, soft/hard `FORCE_CLOSE`-vs-`NAG` action selector, clock-independent `cg_minutes_delta`) plus shared `cg_http`/`cg_proto`/`cg_agent` — **122 C-unit checks pass**. The XDK plugin glue (`agent-360/plugin/`: resident poll/warn/force-close loop via `XLaunchNewImage`, XNet HTTP client) is written and **host-compiles clean against agent-core** (non-XDK paths). Building `cg_agent.xex` and the on-hardware **GATE 4** require the Xbox 360 XDK + a JTAG/RGH console (hardware-blocked — [test-log.md](test-log.md)). `cg_dash` (§4.4) is currently folded into the plugin's PIN-gated menu/lock screen and can be split into a standalone XEX without logic changes.
+> **Safety/status correction:** the dashboard, pairing flow, lock screen,
+> offline enforcement, and durable usage accounting are not implemented. The
+> Xbox-specific build and behavior are unverified. Do not install this agent,
+> change the boot configuration, or flash NAND based on this design document.
+
+> **Implementation status:** portable logic has host tests and the plugin's
+> non-XDK paths host-compile. The XDK-specific code has not been built or
+> hardware-tested, and `cg_dash` and its PIN-gated lock screen are not
+> implemented. A viable build and on-hardware **GATE 4** remain blocked
+> ([test-log.md](test-log.md)).
 
 The 360 is the strong case: a resident Dashlaunch plugin runs during gameplay and can force-close the running game. The agent has two parts that share state on disk:
 
 1. **`cg_agent` — a Dashlaunch plugin** (resident system module): timing, enforcement, lock overlay, Hub comms, force-close.
 2. **`cg_dash` — an on-console dashboard app** (XEX): parent-facing UI — analytics dashboard, grant bonus, lock now, settings — all PIN-gated.
 
-## 4.1 Why a Dashlaunch plugin (validated)
+## 4.1 Why a Dashlaunch plugin (proposed)
 
-Per [01](01-research-findings.md) §A1, Dashlaunch plugins load as resident modules and hook imports **inside running titles** (`PatchModuleImport`) — the mechanism the RTE/mod-menu scene relies on. That is the only way to keep a timer alive during gameplay and to render an overlay + force-close at downtime. `XLaunchNewImage` (§A3) performs the force-close back to the dashboard.
+The proposed approach uses a resident Dashlaunch plugin during gameplay and
+`XLaunchNewImage` to leave a title. Compatibility, enforcement, and safety for
+this implementation remain unverified.
 
 ## 4.2 Boot & residency
 
-- `launch.ini` `default` → the agent's bootstrap (or the agent plugin is loaded via `[Plugins] plugin1=cg_agent.xex`), so enforcement is live from power-on before any game ([01](01-research-findings.md) §A2).
-- Strip escape hatches in `launch.ini`: remove/neutralize button-launch slots and `RBump` behavior that would bypass the agent ([10](10-security-threat-model.md) §10.4).
-- For tamper resistance, the agent module + `launch.ini` are baked into the **NAND image** (xeBuild/J-Runner) so an HDD wipe doesn't remove them ([01](01-research-findings.md) §A7). HDD copy is the dev/test path; NAND is the hardened deployment.
+- The historical design proposed loading the agent at boot, but no safe,
+  verified deployment path exists yet.
+- Do not remove recovery or button-launch options, change `launch.ini`, write
+  NAND, or install the prototype. Any future hardware test requires a
+  separately approved recovery plan.
 
 ## 4.3 Plugin internals (`cg_agent`)
 
@@ -59,8 +72,10 @@ The agent's home screen is what `launch.ini default` boots into; from there the 
 ## 4.5 Lock screen
 Full-screen, non-dismissible overlay rendered by the plugin: shows reason ("Bedtime until 7:00 AM", "Daily limit reached", "Locked by parent", "Can't verify time — ask a parent"), a **request-more-time** button, and a hidden parent-PIN entry (button combo to reveal, like the validated SMC reset combo pattern but verified against the Hub). No path to a game from here.
 
-## 4.6 Force-close mechanics (validated)
-`XLaunchNewImage(default_dashboard_xex, NULL)` from the plugin terminates the active title and returns to the agent home/dashboard ([01](01-research-findings.md) §A3). The agent then asserts LOCKED. Guard against title-relaunch loops with `fatalreboot`-style handling. (Note: NOVA has no documented kill verb — we use `XLaunchNewImage` directly, not an external API.)
+## 4.6 Force-close mechanics (unverified)
+The design proposes `XLaunchNewImage(default_dashboard_xex, NULL)` from the
+plugin, followed by a lock screen. Its behavior and recovery from launch loops
+have not been validated; the required dashboard and lock screen do not exist.
 
 ## 4.7 Networking
 - Primary: HTTPS client to the Hub (cert pinned at pairing). If TLS proves too heavy on the plugin, use the HMAC-signed plaintext LAN protocol ([10](10-security-threat-model.md) §10.6).
@@ -68,8 +83,15 @@ Full-screen, non-dismissible overlay rendered by the plugin: shows reason ("Bedt
 - Optional: the agent exposes a tiny read-only status endpoint (`:9970/status`) so the Android app can confirm the console directly if needed; all control still goes through the Hub.
 
 ## 4.8 Build & toolchain
-- **Primary:** XDK/XeDK C/C++ (required for `PatchModuleImport`-style in-title hooking and the resident-plugin model). Licensing/acquisition is an open item ([12](12-risks-open-questions.md) R-01).
-- **Fallback:** a libxenon implementation can cover Hub comms + a boot-time gate + lock, but **cannot** hook a running title — it would degrade the 360 to the Wii model (gate-only, no mid-game force-close). Use only if XDK is unavailable.
+- **Existing prototype:** XDK/XeDK C/C++; licensing, acquisition, and a working build remain open.
+- **Potential open-source route:** xsdk describes a resident plugin runtime, but
+  marks it unverified on hardware and cannot run the current agent unchanged.
+  See the [investigation](../../agent-360/README.md#open-source-sdk-investigation).
+  Its title APIs do not prove that networking, notifications, or launch work
+  safely from a system plugin. Do not select a plugin load address or install
+  it until compatibility and recovery have been independently established.
+- **Other fallback:** libxenon may support a boot-time gate but is not a
+  verified solution for this resident agent.
 
 ## 4.9 Acceptance criteria
 - Agent is resident from boot and survives game launches (timer keeps counting during gameplay).
@@ -78,5 +100,6 @@ Full-screen, non-dismissible overlay rendered by the plugin: shows reason ("Bedt
 - Soft mode nags + fires `PLAY_BEYOND_DOWNTIME` without killing the title.
 - Clock rollback/power-unplug never grants extra time (monotonic + high-water enforced).
 - Hub outage → cached enforcement, then fail-closed LOCKED after the grace window, unlockable by parent PIN.
-- Agent + config survive an HDD wipe when NAND-baked.
+- Any persistence and recovery strategy must be independently reviewed before
+  hardware deployment; no HDD wipe or NAND modification is authorized here.
 </content>

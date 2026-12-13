@@ -196,6 +196,11 @@ Goal: the honest Wii enforcement — launch gate, voluntary-exit reconciliation,
 
 ## Phase 4 — Xbox 360 Agent (full, in-game enforcement)
 
+> **Status correction:** several checked items below describe design intent or
+> unit-tested primitives, not working Xbox features. Dashboard/pairing, lock
+> screen, offline enforcement, and durable accounting are missing. The Xbox
+> build and hardware acceptance remain unverified; do not install or flash it.
+
 Goal: warnings over a running game, hard-mode force-close, soft-mode nag, rollback resistance. Build on GATE 0a.
 
 > **Split delivery (same model as Phase 3).** The in-game enforcement logic was added to the host-tested [`agent-core/`](../../agent-core) as **`cg_enforce`** (graduated-warning scheduler, soft/hard action selector, monotonic minute accounting) + shared **`cg_http`**. The XDK glue is [`agent-360/plugin/`](../../agent-360). `agent-core` is **done + tested here (122 C checks pass)**; the 360 orchestration (`plugin/main.c`, `plugin/net.c`) **host-compiles clean against agent-core** (non-XDK paths). Producing `cg_agent.xex` + on-hardware **GATE 4** need the XDK + a JTAG/RGH 360 (hardware-blocked — [test-log.md](test-log.md)).

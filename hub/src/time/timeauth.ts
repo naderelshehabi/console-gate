@@ -50,6 +50,11 @@ export class TimeAuthority {
     return Math.round(this.anchorUtc + (this.clock.monoNow() - this.anchorMono));
   }
 
+  /** Monotonic time for durations that must not change after a wall-clock sync. */
+  monotonicNow(): number {
+    return this.clock.monoNow();
+  }
+
   status(): TimeStatus {
     return {
       utcMs: this.now(),

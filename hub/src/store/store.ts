@@ -4,6 +4,9 @@ import type {
   Flags,
   Grant,
   QuotaState,
+  UsageAllocation,
+  UsageReport,
+  OfflineOverride,
   Session,
   Device,
   Command,
@@ -50,6 +53,19 @@ export interface Store {
   getQuota(consoleId: string, date: string): QuotaState | undefined;
   listQuota(consoleId: string): QuotaState[];
   upsertQuota(q: QuotaState): Promise<void>;
+  listUsageReports(consoleId: string): UsageReport[];
+  recordUsageReport(report: UsageReport): Promise<'created' | 'duplicate' | 'conflict'>;
+  listOfflineOverrides(consoleId: string): OfflineOverride[];
+  recordOfflineOverride(override: OfflineOverride): Promise<'created' | 'duplicate' | 'conflict'>;
+  resolveUsageReport(
+    consoleId: string,
+    reportId: string,
+    allocations: UsageAllocation[],
+    seeds: QuotaState[],
+    actor: string,
+    note: string,
+    now: number,
+  ): Promise<'resolved' | 'duplicate' | 'conflict' | 'missing'>;
 
   // Sessions
   getSession(id: string): Session | undefined;

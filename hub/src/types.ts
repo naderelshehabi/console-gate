@@ -72,6 +72,33 @@ export interface QuotaState {
   updatedAt: number;
 }
 
+export interface UsageAllocation {
+  date: string;
+  minutes: number;
+}
+
+/** An idempotent usage report retained until its day is confirmed. */
+export interface UsageReport {
+  consoleId: string;
+  deviceId: string;
+  reportId: string;
+  minutes: number;
+  receivedAt: number;
+  allocations: UsageAllocation[] | null;
+  resolvedAt: number | null;
+  resolvedBy: string | null;
+  resolutionNote: string | null;
+}
+
+/** A retained offline authorization; receivedAt is not the time it occurred. */
+export interface OfflineOverride {
+  consoleId: string;
+  deviceId: string;
+  overrideId: string;
+  durationMinutes: 15 | 30 | 60 | 120;
+  receivedAt: number;
+}
+
 export type SessionSource = '360-live' | 'wii-gate';
 
 export interface Session {

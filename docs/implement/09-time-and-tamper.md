@@ -1,5 +1,10 @@
 # 09 — Time-Trust & Tamper Resistance
 
+> **Prototype status:** the offline PIN bypass, reliable offline usage
+> reconciliation, and Xbox lock screen are not implemented or validated.
+> The guarantees and deployment layers below are design goals, not verified
+> behavior. Do not modify console boot configuration or NAND for this prototype.
+
 This is the core of the system's integrity. The design goal, stated plainly: **clock manipulation and reboots can only ever cost the child time, never grant bonus time**, and **no bypass happens silently**. Full tamper-proofing against an attacker with the same mod tools is impossible ([10](10-security-threat-model.md)); we aim for *raise-the-bar + tamper-evident*.
 
 ## 9.1 The four time signals (validated — [01](01-research-findings.md) §E)
@@ -40,14 +45,26 @@ Fail-closed is correct for a parental tool (the safe state of a screen-time gate
 - Brief Hub outage (< grace_window): keep enforcing the **cached policy** using (b)/(d). Play continues normally; events buffer.
 - Outage past grace_window: LOCKED `HUB_UNREACHABLE`; parent PIN unlocks for a configurable window even fully offline (PIN can be verified against an agent-side Argon2id hash provisioned at pairing, so unlock works without the Hub).
 - Real-world outages/power cuts therefore inconvenience but don't trap the family, while removing the "kill the Hub for free time" incentive.
+- **Required reconciliation policy:** assign delayed play time to its correct
+  local day only when that day can be verified. Otherwise retain the unresolved
+  usage and fail closed rather than guessing. A parent must be able to enter a
+  pre-provisioned PIN offline and choose a temporary bypass of 15, 30, 60, or
+  120 minutes; record the override and retain unresolved usage for later
+  reconciliation. An experimental Hub receipt ledger retains reported usage,
+  but has no verified date evidence; it stays locked even if an older snapshot
+  contains a parent-attested allocation. The Xbox client, verification
+  protocol, and offline bypass are not yet implemented.
+  A separate experimental signed Hub endpoint retains override IDs and
+  durations. Its receipt time does not establish when the override occurred,
+  and neither the receipt nor the override resolves an unverified usage date.
 
-## 9.6 Anti-disable layers (ordered by leverage)
+## 9.6 Anti-disable considerations
 
-1. **Boot-chain gating** — agent runs first (360 `launch.ini default`; Wii Priiloader autoboot). The console won't usefully reach a game without passing the gate ([04](04-console-xbox360.md) §4.2, [05](05-console-wii.md) §5.1).
-2. **NAND residency** — agent + config in NAND, not removable storage, so SD/HDD wipes don't disable it ([01](01-research-findings.md) §A7, §B6).
-3. **Strip escape hatches** — neutralize 360 `RBump`/button-launch slots; gate Wii Settings behind the agent.
-4. **Watchdog / dead-man's switch** — agent heartbeats to the Hub; a gap (while the console isn't cleanly powered off) raises `AGENT_OFFLINE` and the Hub starts the next session LOCKED. Killing the agent trips the alarm instead of granting freedom.
-5. **PIN-gated controls** — every menu that can change schedule/time/autoboot/enforcement needs the parent secret, held by the Hub (and an agent-side hash for offline unlock), never by Priiloader's defeatable password.
+The historical boot-gating, NAND-residency, and escape-hatch removal ideas are
+not approved deployment instructions. Do not write NAND, change boot settings,
+or disable recovery paths for this prototype. The watchdog and PIN-gating
+goals also require an implementation and independent validation before they
+can be relied upon.
 
 ## 9.7 Tamper-evidence (the layer that actually holds)
 
@@ -60,7 +77,10 @@ Because on-device measures are ultimately defeatable, evidence is decisive:
 
 ## 9.8 What this guarantees vs. doesn't
 
-**Guaranteed:** clock changes, power-cycles, and Hub/network attacks can only ever restrict play, never grant bonus time; any tampering or agent-disable is detectable and surfaced to the parent.
+**Design goal, not a current guarantee:** clock changes, power-cycles, and
+Hub/network attacks should not grant bonus time; tampering or agent-disable
+should be detectable and surfaced to the parent. The prototype does not yet
+provide those guarantees.
 
 **Not guaranteed:** prevention of a full NAND reflash / clean-dump restore by a child with the mod tools and the will to use them. That is out of reach of any on-device software and is handled by evidence + the social layer, not prevention ([10](10-security-threat-model.md)).
 </content>

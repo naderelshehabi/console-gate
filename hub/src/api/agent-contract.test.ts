@@ -52,3 +52,55 @@ test('queued command exposes id + type for the native ack path', async () => {
     await h.close();
   }
 });
+
+test('agent poll uses an unchunked response and drains bounded command batches', async () => {
+  const h = await makeHarness();
+  try {
+    const { token, consoleId } = await pairAgent(h);
+    const flags = await h.request('PUT', `/api/v1/flags/${consoleId}`, {
+      token, pin: '4242', body: { warnThresholdsMin: Array(8).fill(1440) },
+    });
+    assert.equal(flags.status, 200);
+    for (let i = 0; i < 12; i++) await h.hub.control.grantBonus(consoleId, 1440, 'test');
+
+    const response = await fetch(`${h.baseUrl}/api/v1/agent/poll`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: '{}',
+    });
+
+    const text = await response.text();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('transfer-encoding'), null);
+    assert.equal(Number(response.headers.get('content-length')), Buffer.byteLength(text));
+    assert.ok(Buffer.byteLength(text) < 2048);
+    const first = JSON.parse(text);
+    assert.equal(first.commands.length, 8);
+
+    for (const command of first.commands) {
+      const ack = await h.request('POST', '/api/v1/agent/command/ack', {
+        token, body: { commandId: command.id },
+      });
+      assert.equal(ack.status, 200);
+    }
+    const second = await h.request('POST', '/api/v1/agent/poll', { token, body: {} });
+    assert.equal(second.json.commands.length, 4);
+    assert.ok(second.json.commands.every((command: { id: string }) =>
+      !first.commands.some((previous: { id: string }) => previous.id === command.id)));
+  } finally {
+    await h.close();
+  }
+});
+
+test('warning thresholds must fit the native agent capacity', async () => {
+  const h = await makeHarness();
+  try {
+    const { token, consoleId } = await pairAgent(h);
+    const response = await h.request('PUT', `/api/v1/flags/${consoleId}`, {
+      token, pin: '4242', body: { warnThresholdsMin: Array(9).fill(5) },
+    });
+    assert.equal(response.status, 400);
+  } finally {
+    await h.close();
+  }
+});

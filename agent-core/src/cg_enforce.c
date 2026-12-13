@@ -9,6 +9,21 @@ void cg_warn_init(cg_warn_state *w, const long *thresholds_min, int count) {
   for (int i = 0; i < count; i++) w->thresholds_min[i] = thresholds_min[i];
 }
 
+void cg_warn_configure(cg_warn_state *w, const long *thresholds_min, int count) {
+  if (!w || !thresholds_min || count < 0) return;
+  if (count > CG_MAX_WARN) count = CG_MAX_WARN;
+  if (w->count != count) {
+    cg_warn_init(w, thresholds_min, count);
+    return;
+  }
+  for (int i = 0; i < count; i++) {
+    if (w->thresholds_min[i] != thresholds_min[i]) {
+      cg_warn_init(w, thresholds_min, count);
+      return;
+    }
+  }
+}
+
 void cg_warn_reset(cg_warn_state *w) {
   if (w) w->fired_mask = 0;
 }
@@ -32,7 +47,7 @@ cg_action cg_enforce_action(const char *state, const char *enforcement, int in_g
   if (!state) return CG_ACT_NONE;
   if (strcmp(state, "ALLOWED") == 0) return CG_ACT_NONE;
   if (strcmp(state, "WARNING") == 0) return CG_ACT_WARN;
-  if (strcmp(state, "GRACE") == 0) return CG_ACT_GRACE;
+  if (strcmp(state, "GRACE") == 0) return in_game ? CG_ACT_GRACE : CG_ACT_LOCK;
   if (strcmp(state, "LOCKED") == 0) {
     if (!in_game) return CG_ACT_LOCK;
     int soft = (enforcement && strcmp(enforcement, "soft") == 0);

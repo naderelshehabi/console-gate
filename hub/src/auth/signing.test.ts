@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canonicalString, bodyHashHex, sign, verifySignature, ReplayCache, checkSignedRequest } from './signing';
+import { canonicalString, bodyHashHex, sign, signResponse, verifySignature, ReplayCache, checkSignedRequest } from './signing';
 
 const KEY = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
 
@@ -24,6 +24,13 @@ test('sign/verify round-trip; tamper detection', () => {
   assert.equal(verifySignature(KEY, 'POST', '/x', 'body', 'n', 2, sig), false);
   assert.equal(verifySignature('ff'.repeat(32), 'POST', '/x', 'body', 'n', 1, sig), false);
   assert.equal(verifySignature(KEY, 'POST', '/x', 'body', 'n', 1, 'deadbeef'), false);
+  assert.equal(verifySignature(KEY, 'POST', '/x', 'body', 'n', 1, `${sig}garbage`), false);
+});
+
+test('response MAC matches the native protocol vector', () => {
+  const sig = signResponse(KEY, 'post', '/api/v1/agent/poll', '{"minutesUsedDelta":0}',
+    'n1', '1700000000000', 200, '{"ok":true}');
+  assert.equal(sig, '99069448a93382c9ae69799ee07c7df82ca8786779950cbcebae007dedb2fbb6');
 });
 
 test('replay cache rejects a reused nonce within the TTL', () => {

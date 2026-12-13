@@ -6,6 +6,7 @@ import { attachWebSocket } from './ws';
 import { serveStatic } from './static';
 import type { Hub } from '../hub';
 import { log } from '../logger';
+import { signResponse } from '../auth/signing';
 
 const WEB_DIR = fileURLToPath(new URL('../../web', import.meta.url));
 
@@ -46,7 +47,16 @@ async function handle(
     },
     json: (status, obj) => {
       const payload = JSON.stringify(obj);
-      res.writeHead(status, { 'content-type': 'application/json' });
+      if (ctx.responseSigning) {
+        const { key, nonce, ts } = ctx.responseSigning;
+        res.setHeader('x-cg-response-sig', signResponse(
+          key, ctx.method, ctx.path, ctx.rawBody, nonce, ts, status, payload,
+        ));
+      }
+      res.writeHead(status, {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(payload, 'utf8'),
+      });
       res.end(payload);
     },
   };

@@ -1,88 +1,153 @@
 #include "cg_proto.h"
-#include "cg_json.h"
-#include <stdio.h>
-#include <string.h>
+#include <stddef.h>
 
-static void copy_str(char *dst, int dstlen, const char *src) {
-  if (!src) { dst[0] = '\0'; return; }
-  int i = 0;
-  for (; src[i] && i < dstlen - 1; i++) dst[i] = src[i];
-  dst[i] = '\0';
+typedef struct {
+  char *buf;
+  size_t len;
+  size_t capacity;
+  int failed;
+} poll_writer;
+
+static void put_char(poll_writer *writer, char ch) {
+  if (writer->failed) return;
+  if (writer->len >= writer->capacity - 1) {
+    writer->failed = 1;
+    return;
+  }
+  writer->buf[writer->len++] = ch;
+}
+
+static void put_text(poll_writer *writer, const char *text) {
+  while (*text && !writer->failed) put_char(writer, *text++);
+}
+
+static void put_uint(poll_writer *writer, uint64_t value) {
+  char digits[20];
+  size_t count = 0;
+  do {
+    digits[count++] = (char)('0' + value % 10);
+    value /= 10;
+  } while (value);
+  while (count) put_char(writer, digits[--count]);
+}
+
+static void put_json_string(poll_writer *writer, const char *text) {
+  static const char hex[] = "0123456789abcdef";
+  put_char(writer, '"');
+  while (*text && !writer->failed) {
+    unsigned char ch = (unsigned char)*text++;
+    if (ch == '"' || ch == '\\') {
+      put_char(writer, '\\');
+      put_char(writer, (char)ch);
+    } else if (ch < 0x20) {
+      put_text(writer, "\\u00");
+      put_char(writer, hex[ch >> 4]);
+      put_char(writer, hex[ch & 15]);
+    } else {
+      put_char(writer, (char)ch);
+    }
+  }
+  put_char(writer, '"');
 }
 
 int cg_proto_build_poll(const cg_poll_request *req, char *buf, int buflen) {
   if (!req || !buf || buflen <= 0) return -1;
-  int n;
-  /* Compose incrementally so optional fields can be omitted. */
-  int len = 0;
-  n = snprintf(buf + len, buflen - len, "{\"minutesUsedDelta\":%ld", req->minutes_used_delta);
-  if (n < 0 || n >= buflen - len) return -1;
-  len += n;
+  buf[0] = '\0';
+  if (req->minutes_used_delta < 0) return -1;
 
+  poll_writer writer = {buf, 0, (size_t)buflen, 0};
+  put_text(&writer, "{\"minutesUsedDelta\":");
+  put_uint(&writer, (uint64_t)req->minutes_used_delta);
   if (req->local_utc_guess >= 0) {
-    n = snprintf(buf + len, buflen - len, ",\"localUtcGuess\":%lld", (long long)req->local_utc_guess);
-    if (n < 0 || n >= buflen - len) return -1;
-    len += n;
+    put_text(&writer, ",\"localUtcGuess\":");
+    put_uint(&writer, (uint64_t)req->local_utc_guess);
   }
   if (req->state) {
-    n = snprintf(buf + len, buflen - len, ",\"state\":\"%s\"", req->state);
-    if (n < 0 || n >= buflen - len) return -1;
-    len += n;
+    put_text(&writer, ",\"state\":");
+    put_json_string(&writer, req->state);
   }
   if (req->agent_version) {
-    n = snprintf(buf + len, buflen - len, ",\"agentVersion\":\"%s\"", req->agent_version);
-    if (n < 0 || n >= buflen - len) return -1;
-    len += n;
+    put_text(&writer, ",\"agentVersion\":");
+    put_json_string(&writer, req->agent_version);
   }
-  n = snprintf(buf + len, buflen - len, "}");
-  if (n < 0 || n >= buflen - len) return -1;
-  len += n;
-  return len;
+  if (req->is_playing >= 0) {
+    put_text(&writer, req->is_playing ? ",\"isPlaying\":true" : ",\"isPlaying\":false");
+  }
+  put_char(&writer, '}');
+  if (writer.failed) {
+    buf[0] = '\0';
+    return -1;
+  }
+  buf[writer.len] = '\0';
+  return (int)writer.len;
 }
 
-int cg_proto_parse_poll(const char *json, cg_poll_response *out) {
-  if (!out) return 0;
-  memset(out, 0, sizeof(*out));
-
-  cg_json *root = cg_json_parse(json);
-  if (!root || cg_json_typeof(root) != CG_JSON_OBJ) {
-    cg_json_free(root);
-    out->ok = 0;
-    return 0;
+int cg_proto_usage_id(const uint8_t random_bytes[16], char out[37]) {
+  static const char hex[] = "0123456789abcdef";
+  if (!random_bytes || !out) return 0;
+  size_t pos = 0;
+  for (size_t i = 0; i < 16; i++) {
+    uint8_t b = random_bytes[i];
+    if (i == 6) b = (uint8_t)((b & 0x0f) | 0x40);
+    if (i == 8) b = (uint8_t)((b & 0x3f) | 0x80);
+    if (i == 4 || i == 6 || i == 8 || i == 10) out[pos++] = '-';
+    out[pos++] = hex[b >> 4];
+    out[pos++] = hex[b & 15];
   }
+  out[pos] = '\0';
+  return 1;
+}
 
-  const cg_json *eff = cg_json_get(root, "effective");
-  if (eff) {
-    copy_str(out->state, sizeof(out->state), cg_json_get_str(eff, "state", ""));
-    copy_str(out->reason, sizeof(out->reason), cg_json_get_str(eff, "reason", ""));
-    out->secs_to_boundary = (long)cg_json_get_num(eff, "secondsToNextBoundary", 0);
-    out->quota_remaining_min = (long)cg_json_get_num(eff, "quotaRemainingMin", 0);
-    copy_str(out->enforcement, sizeof(out->enforcement), cg_json_get_str(eff, "enforcement", "hard"));
-    out->grace_seconds = (long)cg_json_get_num(eff, "graceSeconds", 0);
-    const cg_json *warns = cg_json_get(eff, "warnThresholdsMin");
-    int wlen = cg_json_len(warns);
-    for (int i = 0; i < wlen && out->warn_count < CG_MAX_WARN; i++) {
-      out->warn_thresholds[out->warn_count++] = (long)cg_json_num(cg_json_at(warns, i), 0);
+int cg_proto_usage_id_valid(const char *id) {
+  if (!id) return 0;
+  for (size_t i = 0; i < 36; i++) {
+    char ch = id[i];
+    if (!ch) return 0;
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (ch != '-') return 0;
+    } else if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+      return 0;
     }
   }
+  return id[36] == '\0' && id[14] == '4' &&
+      (id[19] == '8' || id[19] == '9' || id[19] == 'a' || id[19] == 'b');
+}
 
-  const cg_json *auth = cg_json_get(root, "authoritative");
-  if (auth) {
-    out->authoritative_utc_ms = (int64_t)cg_json_get_num(auth, "utcMs", 0);
-    copy_str(out->auth_source, sizeof(out->auth_source), cg_json_get_str(auth, "source", ""));
+int cg_proto_build_usage(const char *report_id, int minutes, char *buf, int buflen) {
+  if (!buf || buflen <= 0) return -1;
+  buf[0] = '\0';
+  if (!cg_proto_usage_id_valid(report_id) || minutes < 1 || minutes > 1440) return -1;
+  poll_writer writer = {buf, 0, (size_t)buflen, 0};
+  put_text(&writer, "{\"reportId\":");
+  put_json_string(&writer, report_id);
+  put_text(&writer, ",\"minutes\":");
+  put_uint(&writer, (uint64_t)minutes);
+  put_char(&writer, '}');
+  if (writer.failed) {
+    buf[0] = '\0';
+    return -1;
   }
+  buf[writer.len] = '\0';
+  return (int)writer.len;
+}
 
-  const cg_json *cmds = cg_json_get(root, "commands");
-  int clen = cg_json_len(cmds);
-  for (int i = 0; i < clen && out->command_count < CG_MAX_COMMANDS; i++) {
-    const cg_json *c = cg_json_at(cmds, i);
-    cg_command *dst = &out->commands[out->command_count++];
-    copy_str(dst->type, sizeof(dst->type), cg_json_get_str(c, "type", ""));
-    copy_str(dst->id, sizeof(dst->id), cg_json_get_str(c, "id", ""));
+int cg_proto_build_offline_override(const char *override_id, uint32_t duration_minutes,
+                                   char *buf, int buflen) {
+  if (!buf || buflen <= 0) return -1;
+  buf[0] = '\0';
+  if (!cg_proto_usage_id_valid(override_id) ||
+      (duration_minutes != 15 && duration_minutes != 30 &&
+       duration_minutes != 60 && duration_minutes != 120)) return -1;
+  poll_writer writer = {buf, 0, (size_t)buflen, 0};
+  put_text(&writer, "{\"overrideId\":");
+  put_json_string(&writer, override_id);
+  put_text(&writer, ",\"durationMinutes\":");
+  put_uint(&writer, duration_minutes);
+  put_char(&writer, '}');
+  if (writer.failed) {
+    buf[0] = '\0';
+    return -1;
   }
-
-  cg_json_free(root);
-  /* A valid poll response must at least carry an effective state. */
-  out->ok = (out->state[0] != '\0') ? 1 : 0;
-  return out->ok;
+  buf[writer.len] = '\0';
+  return (int)writer.len;
 }

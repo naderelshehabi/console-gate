@@ -1,6 +1,6 @@
 import type { Store } from '../store/store';
 import { localParts } from '../util/localtime';
-import type { QuotaState, Schedule } from '../types';
+import type { QuotaState, Schedule, UsageAllocation, Weekday } from '../types';
 
 export interface QuotaView {
   date: string;
@@ -17,7 +17,23 @@ export interface QuotaView {
  * time in the schedule timezone, so quota resets only on a real day boundary.
  */
 export class QuotaService {
+  private readonly pending = new Map<string, Promise<void>>();
+
   constructor(private readonly store: Store) {}
+
+  private async serialized<T>(consoleId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.pending.get(consoleId);
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    this.pending.set(consoleId, current);
+    if (previous) await previous;
+    try {
+      return await operation();
+    } finally {
+      if (this.pending.get(consoleId) === current) this.pending.delete(consoleId);
+      release();
+    }
+  }
 
   baseQuotaForDay(schedule: Schedule, now: number): number {
     const { weekday } = localParts(now, schedule.tz);
@@ -44,7 +60,7 @@ export class QuotaService {
   }
 
   /** Ensure today's quota row exists with an up-to-date total (base + grants). */
-  async ensure(consoleId: string, schedule: Schedule, now: number): Promise<QuotaState> {
+  private async ensureUnlocked(consoleId: string, schedule: Schedule, now: number): Promise<QuotaState> {
     const date = this.dateKey(schedule, now);
     const total = this.baseQuotaForDay(schedule, now) + this.activeGrantMinutes(consoleId, date, now);
     let q = this.store.getQuota(consoleId, date);
@@ -65,6 +81,10 @@ export class QuotaService {
     return q;
   }
 
+  ensure(consoleId: string, schedule: Schedule, now: number): Promise<QuotaState> {
+    return this.serialized(consoleId, () => this.ensureUnlocked(consoleId, schedule, now));
+  }
+
   view(q: QuotaState): QuotaView {
     return {
       date: q.date,
@@ -77,24 +97,50 @@ export class QuotaService {
 
   /** Apply a play delta (minutes). Clamped to a sane range; only ever increases usage. */
   async applyUsage(consoleId: string, schedule: Schedule, deltaMin: number, now: number): Promise<QuotaState> {
-    const q = await this.ensure(consoleId, schedule, now);
-    const clamped = Math.max(0, Math.min(deltaMin, 24 * 60));
-    const updated: QuotaState = {
-      ...q,
-      minutesUsed: q.minutesUsed + clamped,
-      highWaterUtc: Math.max(q.highWaterUtc, now),
-      updatedAt: now,
-    };
-    await this.store.upsertQuota(updated);
-    return updated;
+    return this.serialized(consoleId, async () => {
+      const q = await this.ensureUnlocked(consoleId, schedule, now);
+      const clamped = Math.max(0, Math.min(deltaMin, 24 * 60));
+      const updated: QuotaState = {
+        ...q,
+        minutesUsed: q.minutesUsed + clamped,
+        highWaterUtc: Math.max(q.highWaterUtc, now),
+        updatedAt: now,
+      };
+      await this.store.upsertQuota(updated);
+      return updated;
+    });
   }
 
   /** Move the high-water mark forward to `now` without changing usage. */
   async bumpHighWater(consoleId: string, schedule: Schedule, now: number): Promise<QuotaState> {
-    const q = await this.ensure(consoleId, schedule, now);
-    if (now <= q.highWaterUtc) return q;
-    const updated: QuotaState = { ...q, highWaterUtc: now, updatedAt: now };
-    await this.store.upsertQuota(updated);
-    return updated;
+    return this.serialized(consoleId, async () => {
+      const q = await this.ensureUnlocked(consoleId, schedule, now);
+      if (now <= q.highWaterUtc) return q;
+      const updated: QuotaState = { ...q, highWaterUtc: now, updatedAt: now };
+      await this.store.upsertQuota(updated);
+      return updated;
+    });
+  }
+
+  async resolveUsageReport(
+    consoleId: string, schedule: Schedule, reportId: string, allocations: UsageAllocation[],
+    actor: string, note: string, now: number,
+  ): Promise<'resolved' | 'duplicate' | 'conflict' | 'missing'> {
+    return this.serialized(consoleId, async () => {
+      const weekdays: Weekday[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+      const seeds: QuotaState[] = allocations.map(({ date }) => {
+        const weekday = weekdays[new Date(`${date}T00:00:00Z`).getUTCDay()];
+        if (!weekday) throw new Error('invalid usage allocation date');
+        return {
+          consoleId,
+          date,
+          quotaTotalMin: schedule.days[weekday].quotaMin + this.activeGrantMinutes(consoleId, date, now),
+          minutesUsed: 0,
+          highWaterUtc: this.carriedHighWater(consoleId, now),
+          updatedAt: now,
+        };
+      });
+      return this.store.resolveUsageReport(consoleId, reportId, allocations, seeds, actor, note, now);
+    });
   }
 }

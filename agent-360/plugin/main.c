@@ -11,9 +11,15 @@
  * running (confirmed: docs/implement/01-research-findings.md §A1), which is what
  * makes mid-game warnings + force-close possible on the 360 (unlike the Wii).
  */
+#if defined(_XBOX) && !defined(CONSOLEGATE_EXPERIMENTAL_UNSAFE_BUILD)
+#error "Xbox plugin is incomplete and unsafe to install; experimental builds require CONSOLEGATE_EXPERIMENTAL_UNSAFE_BUILD"
+#endif
+
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
+#include <stdint.h>
 
 #include "cg_proto.h"
 #include "cg_agent.h"
@@ -42,9 +48,9 @@ static void p360_overlay_nag(const char *reason);
 static void p360_show_lock(const char *reason);
 static void p360_force_close_to_dash(void);
 static void p360_sleep_ms(int ms);
-static int p360_load_token(char *token, int len, char *host, int hostlen, int *port, long long *high_water);
+static int p360_load_token(char *token, int len, char *host, int hostlen, int *port, int64_t *high_water);
 static int p360_load_signing_key(char *out, int len);
-static void p360_save_high_water(long long high_water);
+static void p360_save_high_water(int64_t high_water);
 
 /* ---- agent state -------------------------------------------------------- */
 typedef struct {
@@ -52,10 +58,10 @@ typedef struct {
   char signing_key[65];
   char host[24];
   int port;
-  long long high_water;
+  int64_t high_water;
   cg_warn_state warns;
-  long long mono_last;
-  long long carry_ms;
+  int64_t mono_last;
+  int64_t carry_ms;
   long prev_remaining;
 } agent_ctx;
 
@@ -98,9 +104,11 @@ static int tick(agent_ctx *a) {
   req.local_utc_guess = p360_local_utc_ms();
   req.state = NULL;
   req.agent_version = AGENT_VERSION;
+  req.is_playing = in_game;
   char body[256];
   if (cg_proto_build_poll(&req, body, sizeof(body)) < 0) return POLL_MS_NORMAL;
 
+  if (cg360_sync_time(a->host, a->port, a->token) != 0) return POLL_MS_NORMAL;
   char resp[2048];
   int status = hub(a, "POST", "/api/v1/agent/poll", body, resp, sizeof(resp));
   if (status != 200) {
@@ -116,19 +124,21 @@ static int tick(agent_ctx *a) {
   ack_commands(a, &pr);
 
   /* Re-arm warnings when comfortably far from a boundary or the budget grew. */
+  cg_warn_configure(&a->warns, pr.warn_thresholds, pr.warn_count);
   long max_thr = 0;
   for (int i = 0; i < pr.warn_count; i++) if (pr.warn_thresholds[i] > max_thr) max_thr = pr.warn_thresholds[i];
   if (pr.secs_to_boundary > max_thr * 60 || pr.quota_remaining_min > a->prev_remaining) {
     cg_warn_reset(&a->warns);
   }
   a->prev_remaining = pr.quota_remaining_min;
-  if (a->warns.count == 0 && pr.warn_count > 0) cg_warn_init(&a->warns, pr.warn_thresholds, pr.warn_count);
-
   cg_action action = cg_enforce_action(pr.state, pr.enforcement, in_game);
   switch (action) {
     case CG_ACT_WARN: {
       long which = cg_warn_check(&a->warns, pr.secs_to_boundary);
-      if (which >= 0) p360_overlay_warn(which);
+      if (which >= 0) {
+        long minutes_left = pr.secs_to_boundary / 60 + (pr.secs_to_boundary % 60 != 0);
+        p360_overlay_warn(minutes_left);
+      }
       return POLL_MS_URGENT;
     }
     case CG_ACT_GRACE:
@@ -247,7 +257,7 @@ static void p360_show_lock(const char *reason) {
                  * we are at the dashboard. */
 }
 static void p360_sleep_ms(int ms) { Sleep(ms); }
-static int p360_load_token(char *token, int len, char *host, int hostlen, int *port, long long *hw) {
+static int p360_load_token(char *token, int len, char *host, int hostlen, int *port, int64_t *hw) {
   FILE *f = fopen("Hdd:\\cg_agent\\state.cfg", "r");
   if (!f) return 0;
   /* token\nhost\nport\nhighwater */
@@ -268,7 +278,7 @@ static int p360_load_signing_key(char *out, int len) {
   fclose(f);
   return out[0] != 0;
 }
-static void p360_save_high_water(long long hw) {
+static void p360_save_high_water(int64_t hw) {
   /* Production: rewrite only the high-water line; omitted for brevity. */
   (void)hw;
 }
@@ -283,9 +293,9 @@ static void p360_overlay_nag(const char *r) { (void)r; }
 static void p360_show_lock(const char *r) { (void)r; }
 static void p360_force_close_to_dash(void) {}
 static void p360_sleep_ms(int ms) { (void)ms; }
-static int p360_load_token(char *t, int l, char *h, int hl, int *p, long long *hw) {
+static int p360_load_token(char *t, int l, char *h, int hl, int *p, int64_t *hw) {
   (void)t; (void)l; (void)h; (void)hl; (void)p; (void)hw; return 0;
 }
 static int p360_load_signing_key(char *out, int len) { (void)len; out[0] = '\0'; return 0; }
-static void p360_save_high_water(long long hw) { (void)hw; }
+static void p360_save_high_water(int64_t hw) { (void)hw; }
 #endif

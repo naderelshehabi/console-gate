@@ -1,5 +1,10 @@
 # ConsoleGate
 
+> **Xbox 360 is not ready to install or use for parental enforcement.** Its
+> dashboard and pairing flow are missing, outage/accounting safeguards are
+> incomplete, and the Xbox build has not been validated on hardware. Do not
+> change a console's boot configuration or flash NAND for this prototype.
+
 An open-source parental screen-time control system for **JTAG/RGH Xbox 360** and
 **softmodded Wii** consoles that boot homebrew (Homebrew Channel / USB Loader GX /
 Dashlaunch).
@@ -33,7 +38,7 @@ schedule, quota, signed event log). Consoles and apps are clients.
 | **Hub** | [`hub/`](hub) | Node 22 + TypeScript | ✅ built + tested (103 tests) |
 | **Web UI** | [`hub/web/`](hub/web) | vanilla JS (served by Hub) | ✅ built + tested |
 | **Shared agent core** | [`agent-core/`](agent-core) | portable C99 | ✅ built + tested (142 checks) |
-| **Xbox 360 agent** | [`agent-360/`](agent-360) | XDK plugin (`#ifdef _XBOX`) | ⚙ logic tested; XDK build pending hardware |
+| **Xbox 360 agent** | [`agent-360/`](agent-360) | XDK plugin (`#ifdef _XBOX`) | ⚠ incomplete; not safe to install |
 | **Wii agent** | [`agent-wii/`](agent-wii) | devkitPPC/libogc (`#ifdef __wii__`) | ⚙ logic tested; devkitPPC build pending hardware |
 | **Android app** | [`android/`](android) | Kotlin + pure-JVM `shared` (49 checks) | ⚙ shared logic tested; APK build pending Android SDK |
 
@@ -67,12 +72,11 @@ required for the host-testable layers.
 
 ## Security model (honest)
 
-ConsoleGate is **tamper-evident, not tamper-proof**. A child with the same
-console-modding tools can ultimately reflash NAND — but the system is built so
-that (a) clock changes/reboots can only ever *cost* play time, never grant it, and
-(b) no bypass happens silently: killing the agent, pulling the network, or playing
-past downtime all raise parent-visible events/pushes. LAN traffic from the
-constrained consoles is HMAC-signed (no TLS needed). Details:
+ConsoleGate aims to be **tamper-evident, not tamper-proof**, but its current
+prototype does not yet provide those guarantees. Xbox usage can be lost, outage
+enforcement is missing, push delivery is not implemented, and LAN response
+authenticity is not protected. Do not rely on it for parental enforcement.
+Design details:
 [`docs/implement/10-security-threat-model.md`](docs/implement/10-security-threat-model.md).
 
 ## Status

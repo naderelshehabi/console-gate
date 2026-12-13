@@ -53,7 +53,7 @@ function mk(
   return {
     state,
     reason,
-    secondsToNextBoundary: Math.max(0, Math.round(secondsToNextBoundary)),
+    secondsToNextBoundary: Math.max(0, Math.ceil(secondsToNextBoundary)),
     quotaRemainingMin,
     warnThresholdsMin: input.warnThresholdsMin,
     graceSeconds: input.graceSeconds,
@@ -83,12 +83,11 @@ export function evaluate(input: EvaluateInput): EffectiveState {
 
   if (quotaRemaining <= 0) return mk('LOCKED', 'quota-exhausted', 0, quotaRemaining, input);
 
-  const secsToWindowEnd = minutesToWindowEnd(win, minutesOfDay) * 60;
+  const msIntoMinute = ((input.now % 60_000) + 60_000) % 60_000;
+  const secsToWindowEnd = minutesToWindowEnd(win, minutesOfDay) * 60 - msIntoMinute / 1000;
   const secsToQuotaEnd = quotaRemaining * 60;
   const secs = Math.min(secsToWindowEnd, secsToQuotaEnd);
   const reason = secsToWindowEnd <= secsToQuotaEnd ? 'window-end' : 'quota-end';
-
-  if (secs <= input.graceSeconds) return mk('GRACE', reason, secs, quotaRemaining, input);
 
   const maxWarn = input.warnThresholdsMin.length ? Math.max(...input.warnThresholdsMin) : 0;
   if (secs <= maxWarn * 60) return mk('WARNING', reason, secs, quotaRemaining, input);

@@ -23,6 +23,12 @@ export interface ComputedState {
  */
 export class EnforcementService {
   private readonly lastState = new Map<string, StateMemo>();
+  private readonly lastPoll = new Map<string, {
+    isPlaying: boolean;
+    state: EffectiveState;
+    mono: number;
+  }>();
+  private readonly saveGrace = new Map<string, number>();
 
   constructor(
     private readonly store: Store,
@@ -42,14 +48,19 @@ export class EnforcementService {
   }
 
   /** Compute effective state now. `timeSignal` is supplied on agent polls only. */
-  async computeState(consoleId: string, timeSignal?: TimeSignal): Promise<ComputedState> {
+  async computeState(
+    consoleId: string,
+    timeSignal?: TimeSignal,
+    poll?: { isPlaying: boolean },
+  ): Promise<ComputedState> {
     const now = this.time.now();
+    const mono = this.time.monotonicNow();
     const schedule = this.effectiveSchedule(consoleId);
     const flags = this.flagsOf(consoleId);
     const quotaState = await this.quota.ensure(consoleId, schedule, now);
     const view = this.quota.view(quotaState);
 
-    const effective = evaluate({
+    let effective = evaluate({
       now,
       tz: schedule.tz,
       schedule,
@@ -62,6 +73,45 @@ export class EnforcementService {
       minutesUsed: view.minutesUsed,
       timeSignal,
     });
+
+    // Existing allocations are parent attestations, not verified time evidence.
+    if (this.store.listUsageReports(consoleId).length > 0) {
+      effective = {
+        ...effective,
+        state: 'LOCKED',
+        reason: 'usage-unresolved',
+        secondsToNextBoundary: 0,
+      };
+    }
+
+    const boundaryLock = effective.state === 'LOCKED' &&
+      (effective.reason === 'quota-exhausted' || effective.reason === 'outside-window');
+    const previous = this.lastPoll.get(consoleId);
+    let graceUntil = this.saveGrace.get(consoleId);
+
+    if (poll) {
+      if (!poll.isPlaying || !boundaryLock) {
+        this.saveGrace.delete(consoleId);
+        graceUntil = undefined;
+      } else if (graceUntil === undefined && flags.graceSeconds > 0 && previous?.isPlaying &&
+                 (previous.state.state === 'ALLOWED' || previous.state.state === 'WARNING') &&
+                 mono >= previous.mono && mono - previous.mono <= 60_000) {
+        const start = effective.reason === 'outside-window'
+          ? Math.min(mono, previous.mono + previous.state.secondsToNextBoundary * 1000)
+          : mono;
+        graceUntil = start + flags.graceSeconds * 1000;
+        this.saveGrace.set(consoleId, graceUntil);
+      }
+    }
+
+    if (boundaryLock && graceUntil !== undefined && mono < graceUntil) {
+      effective = {
+        ...effective,
+        state: 'GRACE',
+        secondsToNextBoundary: Math.ceil((graceUntil - mono) / 1000),
+      };
+    }
+    if (poll) this.lastPoll.set(consoleId, { isPlaying: poll.isPlaying, state: effective, mono });
 
     return { effective, quota: view, schedule, flags };
   }

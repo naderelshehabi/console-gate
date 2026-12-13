@@ -28,10 +28,20 @@ void run_enforce_tests(void) {
   cg_warn_reset(&w);
   CHECK_INT(cg_warn_check(&w, 1800), 30);
 
+  /* Unchanged settings retain fired warnings; changed settings take effect. */
+  cg_warn_configure(&w, thr, 4);
+  CHECK_INT(cg_warn_check(&w, 1800), -1);
+  long changed[2] = {20, 10};
+  cg_warn_configure(&w, changed, 2);
+  CHECK_INT(cg_warn_check(&w, 1100), 20);
+  cg_warn_configure(&w, changed, 0);
+  CHECK_INT(cg_warn_check(&w, 1), -1);
+
   /* Enforcement action selector. */
   CHECK_INT(cg_enforce_action("ALLOWED", "hard", 1), CG_ACT_NONE);
   CHECK_INT(cg_enforce_action("WARNING", "hard", 1), CG_ACT_WARN);
   CHECK_INT(cg_enforce_action("GRACE", "hard", 1), CG_ACT_GRACE);
+  CHECK_INT(cg_enforce_action("GRACE", "hard", 0), CG_ACT_LOCK);
   CHECK_INT(cg_enforce_action("LOCKED", "hard", 1), CG_ACT_FORCE_CLOSE); /* in-game hard */
   CHECK_INT(cg_enforce_action("LOCKED", "soft", 1), CG_ACT_NAG);         /* in-game soft */
   CHECK_INT(cg_enforce_action("LOCKED", "hard", 0), CG_ACT_LOCK);        /* at dashboard */

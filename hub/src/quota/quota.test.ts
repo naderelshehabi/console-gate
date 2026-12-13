@@ -84,3 +84,37 @@ test('advancing the clock forward does not refund already-used minutes', async (
     cleanup();
   }
 });
+
+test('concurrent usage updates for one console do not overwrite each other', async () => {
+  const { dir, quota, schedule, cleanup } = setup();
+  try {
+    await Promise.all(
+      Array.from({ length: 40 }, () => quota.applyUsage('c1', schedule, 1, WED_1000)),
+    );
+    const reopened = FileStore.open(dir, 'UTC');
+    assert.equal(reopened.getQuota('c1', '2024-01-03')?.minutesUsed, 40);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a failed quota operation releases the per-console queue', async () => {
+  const { store, quota, schedule, cleanup } = setup();
+  try {
+    const upsert = store.upsertQuota.bind(store);
+    let fail = true;
+    store.upsertQuota = (state) => {
+      if (fail) {
+        fail = false;
+        return Promise.reject(new Error('simulated store failure'));
+      }
+      return upsert(state);
+    };
+    const first = quota.applyUsage('c1', schedule, 1, WED_1000);
+    const second = quota.applyUsage('c1', schedule, 2, WED_1000);
+    await assert.rejects(first, /simulated store failure/);
+    assert.equal((await second).minutesUsed, 2);
+  } finally {
+    cleanup();
+  }
+});

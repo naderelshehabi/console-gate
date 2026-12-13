@@ -33,11 +33,17 @@ void run_http_tests(void) {
   /* Overflow guard. */
   char tiny[16];
   CHECK_INT(cg_http_build_request(tiny, sizeof(tiny), "POST", "/api/v1/agent/poll", "host", NULL, NULL, NULL, "{}"), -1);
+  CHECK_STR(tiny, "");
+  CHECK_INT(cg_http_build_request(buf, sizeof(buf), "POST", "/x", "host", "bad\r\nX-Injected: y",
+                                  NULL, NULL, "{}"), -1);
+  CHECK_STR(buf, "");
 
   /* Status parsing. */
   CHECK_INT(cg_http_status("HTTP/1.1 200 OK\r\n\r\n{}"), 200);
   CHECK_INT(cg_http_status("HTTP/1.1 401 Unauthorized\r\n\r\n"), 401);
   CHECK_INT(cg_http_status("garbage"), 0);
+  CHECK_INT(cg_http_status("HTTP/1.1 2"), 0);
+  CHECK_INT(cg_http_status("HTTP/1.1 2000"), 0);
 
   /* Body splitting. */
   const char *resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"a\":1}";
@@ -45,4 +51,45 @@ void run_http_tests(void) {
   CHECK(body != NULL);
   CHECK_STR(body, "{\"a\":1}");
   CHECK(cg_http_find_body("no separator here") == NULL);
+
+  const char *complete = "HTTP/1.1 200 OK\r\ncontent-length: 7\r\nContent-Type: application/json\r\n\r\n{\"a\":1}";
+  CHECK_INT(cg_http_parse_response(complete, strlen(complete), buf, sizeof(buf)), 200);
+  CHECK_STR(buf, "{\"a\":1}");
+  CHECK_INT(cg_http_parse_response(complete, strlen(complete) - 1, buf, sizeof(buf)), -1);
+  CHECK_INT(cg_http_parse_response(complete, strlen(complete), buf, 7), -1);
+  const char *invalid[] = {
+      "garbage 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+      "HTTP/1.1 200 OK\r\n\r\n{}",
+      "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n{}",
+      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n{}",
+      "HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999999999\r\n\r\n{}",
+      "HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\n{}",
+      "HTTP/1.1 200 OK\r\nContent-Length : 2\r\n\r\n{}",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+    CHECK_INT(cg_http_parse_response(invalid[i], strlen(invalid[i]), buf, sizeof(buf)), -1);
+    CHECK_STR(buf, "");
+  }
+  const char binary[] = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{\0}";
+  CHECK_INT(cg_http_parse_response(binary, sizeof(binary) - 1, buf, sizeof(buf)), -1);
+
+  const char *key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+  const char *signed_response = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n"
+      "X-CG-Response-Sig: 99069448a93382c9ae69799ee07c7df82ca8786779950cbcebae007dedb2fbb6\r\n"
+      "\r\n{\"ok\":true}";
+  CHECK_INT(cg_http_parse_signed_response(signed_response, strlen(signed_response), buf, sizeof(buf), key,
+             "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}", "n1", "1700000000000"), 200);
+  CHECK_STR(buf, "{\"ok\":true}");
+  CHECK_INT(cg_http_parse_signed_response(signed_response, strlen(signed_response), buf, sizeof(buf), key,
+             "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}", "n2", "1700000000000"), -1);
+  CHECK_STR(buf, "");
+  const char *duplicate = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n"
+      "X-CG-Response-Sig: 99069448a93382c9ae69799ee07c7df82ca8786779950cbcebae007dedb2fbb6\r\n"
+      "x-cg-response-sig: 99069448a93382c9ae69799ee07c7df82ca8786779950cbcebae007dedb2fbb6\r\n"
+      "\r\n{\"ok\":true}";
+  CHECK_INT(cg_http_parse_signed_response(duplicate, strlen(duplicate), buf, sizeof(buf), key,
+             "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}", "n1", "1700000000000"), -1);
+  CHECK_INT(cg_http_parse_signed_response(complete, strlen(complete), buf, sizeof(buf), key,
+             "POST", "/api/v1/agent/poll", "{\"minutesUsedDelta\":0}", "n1", "1700000000000"), -1);
 }

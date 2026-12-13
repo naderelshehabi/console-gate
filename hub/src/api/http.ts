@@ -19,6 +19,7 @@ export interface Ctx {
   query: URLSearchParams;
   body: unknown;
   rawBody: string; // exact request body text (for signature verification)
+  responseSigning?: { key: string; nonce: string; ts: string };
   header(name: string): string | undefined;
   json(status: number, obj: unknown): void;
 }

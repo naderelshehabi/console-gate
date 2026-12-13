@@ -2,12 +2,13 @@ import { z } from 'zod';
 import { Router, HttpError, type Ctx } from './http';
 import type { Hub } from '../hub';
 import { AuthError, LockedOutError, ValidationError } from '../auth/authService';
-import { checkSignedRequest } from '../auth/signing';
+import { checkSignedRequest, verifySignature } from '../auth/signing';
 import { defaultFlags } from '../policy/defaults';
 import { isValidWindow } from '../policy/schedule';
 import { assertValidTimezone } from '../util/localtime';
 import { isEventType } from '../events/taxonomy';
 import { computeSummary } from '../analytics/analytics';
+import { overrideDurationSchema, overrideIdSchema } from '../quota/usageSchema';
 import { uuid } from '../util/ids';
 import { WEEKDAYS } from '../types';
 import type { Console, Device, EffectiveState, Flags, Schedule } from '../types';
@@ -29,10 +30,26 @@ function requireDevice(ctx: Ctx, hub: Hub): Device {
   return device;
 }
 
-function requireAgent(ctx: Ctx, hub: Hub): { device: Device; consoleId: string; console: Console } {
+function requireAgent(ctx: Ctx, hub: Hub, clockBootstrap = false): { device: Device; consoleId: string; console: Console } {
   const device = requireDevice(ctx, hub);
   if (device.kind !== 'agent' || !device.consoleId) throw new HttpError(403, 'agent device required');
-  enforceSigning(ctx, hub, device);
+  const nonce = ctx.header('x-cg-nonce');
+  const ts = ctx.header('x-cg-ts');
+  if (clockBootstrap) {
+    const sig = ctx.header('x-cg-sig');
+    if (!device.signingKey || !nonce || !/^[0-9a-f]{32}$/i.test(nonce) || ts !== '0' || !sig ||
+        !verifySignature(device.signingKey, ctx.method, ctx.path, ctx.rawBody, nonce, ts, sig)) {
+      throw new HttpError(401, 'invalid time bootstrap signature');
+    }
+    if (!hub.replay.checkAndRecord(`time:${device.id}:${nonce}`, hub.time.now())) {
+      throw new HttpError(401, 'replayed time bootstrap nonce');
+    }
+  } else {
+    enforceSigning(ctx, hub, device);
+  }
+  if (ctx.header('x-cg-sig') && device.signingKey && nonce && ts) {
+    ctx.responseSigning = { key: device.signingKey, nonce, ts };
+  }
   const console = hub.store.getConsole(device.consoleId);
   if (!console) throw new HttpError(404, 'console not found');
   return { device, consoleId: device.consoleId, console };
@@ -260,6 +277,48 @@ export function registerRoutes(router: Router, hub: Hub): void {
   });
 
   // Agent --------------------------------------------------------------------
+  router.post(`${API}/agent/time`, (ctx) => {
+    const { consoleId } = requireAgent(ctx, hub, true);
+    const now = hub.time.now();
+    if (!Number.isSafeInteger(now) || now < hub.config.plausibleFloorUtc ||
+        hub.store.listQuota(consoleId).some((q) => now < q.highWaterUtc)) {
+      throw new HttpError(503, 'hub time is not trustworthy');
+    }
+    ctx.json(200, { utcMs: now });
+  });
+
+  router.post(`${API}/agent/usage`, async (ctx) => {
+    const { device, consoleId } = requireAgent(ctx, hub);
+    if (!ctx.header('x-cg-sig')) throw new HttpError(401, 'signed usage report required');
+    const b = body(ctx, z.object({
+      reportId: z.string().uuid(),
+      minutes: z.number().int().min(1).max(1440),
+    }));
+    const result = await hub.store.recordUsageReport({
+      consoleId, deviceId: device.id, reportId: b.reportId, minutes: b.minutes,
+      receivedAt: hub.time.now(), allocations: null, resolvedAt: null, resolvedBy: null, resolutionNote: null,
+    });
+    if (result === 'conflict') throw new HttpError(409, 'usage report id already used');
+    const report = hub.store.listUsageReports(consoleId).find((r) => r.reportId === b.reportId);
+    if (!report) throw new Error('recorded usage report missing');
+    ctx.json(200, { reportId: report.reportId, status: 'unresolved' });
+  });
+
+  router.post(`${API}/agent/offline-override`, async (ctx) => {
+    const { device, consoleId } = requireAgent(ctx, hub);
+    if (!ctx.header('x-cg-sig')) throw new HttpError(401, 'signed offline override required');
+    const b = body(ctx, z.object({
+      overrideId: overrideIdSchema,
+      durationMinutes: overrideDurationSchema,
+    }).strict());
+    const result = await hub.store.recordOfflineOverride({
+      consoleId, deviceId: device.id, overrideId: b.overrideId,
+      durationMinutes: b.durationMinutes, receivedAt: hub.time.now(),
+    });
+    if (result === 'conflict') throw new HttpError(409, 'offline override id already used');
+    ctx.json(200, { overrideId: b.overrideId, status: 'retained' });
+  });
+
   router.post(`${API}/agent/poll`, async (ctx) => {
     const { device, consoleId, console } = requireAgent(ctx, hub);
     const b = body(
@@ -271,6 +330,7 @@ export function registerRoutes(router: Router, hub: Hub): void {
         state: z.string().optional(),
         currentTitleId: z.string().nullish(),
         agentVersion: z.string().optional(),
+        isPlaying: z.boolean().optional(),
       }),
     );
     const now = hub.time.now();
@@ -293,7 +353,9 @@ export function registerRoutes(router: Router, hub: Hub): void {
     await hub.store.upsertDevice({ ...device, lastSeen: now });
     hub.watchdog.noteHeartbeat(consoleId);
 
-    const computed = await hub.enforcement.computeState(consoleId, signal);
+    const computed = await hub.enforcement.computeState(consoleId, signal, {
+      isPlaying: b.isPlaying === true && console.kind === 'xbox360',
+    });
     hub.enforcement.recordTransition(consoleId, computed.effective, now);
 
     // Tamper evidence: a title is running while the console should be locked.
@@ -306,7 +368,8 @@ export function registerRoutes(router: Router, hub: Hub): void {
       });
     }
 
-    const commands = hub.store.listCommands(consoleId);
+    // Both native agent parsers can acknowledge at most eight commands per poll.
+    const commands = hub.store.listCommands(consoleId).slice(0, 8);
     ctx.json(200, {
       authoritative: hub.time.status(),
       effective: effectiveResponse(computed.effective),
@@ -481,7 +544,7 @@ export function registerRoutes(router: Router, hub: Hub): void {
       ctx,
       z.object({
         enforcement: z.enum(['soft', 'hard']).optional(),
-        warnThresholdsMin: z.array(z.number().int().min(0)).optional(),
+        warnThresholdsMin: z.array(z.number().int().min(0).max(1440)).max(8).optional(),
         graceSeconds: z.number().int().min(0).max(3600).optional(),
         wiiMinSessionMin: z.number().int().min(0).optional(),
         wiiBlockUnfinishable: z.boolean().optional(),
@@ -506,6 +569,30 @@ export function registerRoutes(router: Router, hub: Hub): void {
     if (!c) throw new HttpError(404, 'console not found');
     return c;
   };
+
+  router.get(`${API}/consoles/:id/usage-reports`, (ctx) => {
+    requirePin(ctx, hub);
+    requireDevice(ctx, hub);
+    const c = requireConsole(ctx.params.id!);
+    ctx.json(200, { reports: hub.store.listUsageReports(c.id) });
+  });
+
+  router.get(`${API}/consoles/:id/offline-overrides`, (ctx) => {
+    requirePin(ctx, hub);
+    requireDevice(ctx, hub);
+    const c = requireConsole(ctx.params.id!);
+    ctx.json(200, { overrides: hub.store.listOfflineOverrides(c.id) });
+  });
+
+  router.post(`${API}/consoles/:id/usage-reports/:reportId/resolve`, (ctx) => {
+    requirePin(ctx, hub);
+    requireDevice(ctx, hub);
+    const c = requireConsole(ctx.params.id!);
+    if (!hub.store.listUsageReports(c.id).some((r) => r.reportId === ctx.params.reportId)) {
+      throw new HttpError(404, 'usage report not found');
+    }
+    throw new HttpError(503, 'usage date verification is not available');
+  });
 
   router.post(`${API}/consoles/:id/grant`, async (ctx) => {
     requirePin(ctx, hub);
