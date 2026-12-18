@@ -30,6 +30,11 @@ resists tampering, or prevents lost usage. See the
 - Validate durable Hub receipts before removing local records. The prototype
   retains override records even after a signed receipt.
 
+The Hub web interface has an **Offline reports** tab for records it has received.
+Hub receipt times are not proof of when play or authorization occurred, and an
+empty list does not prove there was no offline activity. The tab cannot resolve
+unverified usage or install an Xbox agent.
+
 ## Information needed for a future hardware plan
 
 Before any hardware test, identify the console model or motherboard revision,
@@ -39,10 +44,39 @@ an independently usable recovery method are available, and who can perform
 recovery. Do not post or transmit CPU keys, NAND images, passwords, tokens, or
 other console secrets.
 
-The laptop and Xbox can communicate over compatible Wi-Fi on the same private
-IPv4 network; Ethernet is not inherently required. Client isolation or firewall
-rules may block communication. A direct USB-A-to-USB-A cable is not a suitable
-network connection.
+## Prepare a network connection
+
+These steps only prepare for future, separately approved tests; they do not
+install the prototype or make the Xbox manageable by this app. Hub HTTP
+traffic is not encrypted, so use only synthetic test credentials and data
+until a confidential provisioning and transport method is established.
+
+1. Connect the Windows laptop and Xbox to the same trusted private network.
+   A separate network without internet access is preferable for a modified
+   console; avoid signing in to Xbox Live. Do not expose console services to
+   the internet.
+2. On the Xbox's original dashboard, open **Settings > System > Network
+   Settings**, choose the Wi-Fi network and enter its password locally.
+   Some original Xbox 360 models need a compatible wireless adapter. If a
+   custom dashboard is in use, its menus can differ. Leave existing IP settings
+   unchanged and note the console's IPv4 address under **Configure Network**. See
+   [Xbox Support's wireless settings guide](https://support.xbox.com/en-IE/help/xbox-360/networking/configure-wireless-settings).
+3. On the laptop, run `ipconfig` in PowerShell and note the IPv4 address for
+   the connected Wi-Fi adapter. Don't share the full output or Wi-Fi password.
+4. On the laptop, run `ping <Xbox IPv4 address>`, substituting the address from
+   step 2. A reply indicates basic network reachability; no reply is
+   inconclusive because the console or network may not answer ping. Guest
+   network client isolation, separate subnets, or firewall rules may prevent
+   communication. Do not disable firewall protection or open ports broadly.
+5. Report the two local IPv4 addresses, whether ping replied, the dashboard and
+   plugin names, and whether a remote management service is already running.
+   Do not send usernames, passwords, CPU keys, NAND images, or tokens. Having an
+   IP address alone does not establish a usable management connection.
+
+If Wi-Fi is incompatible, connect the Xbox by Ethernet to the same router or
+switch and select **Wired Network**; the laptop can remain on Wi-Fi if both
+devices can reach each other. Ethernet is not inherently required. A direct
+USB-A-to-USB-A cable is not a suitable network connection.
 
 Hardware tests require a separately reviewed plan and explicit approval. Initial
 inventory and network checks do not authorize copying or launching a prototype,

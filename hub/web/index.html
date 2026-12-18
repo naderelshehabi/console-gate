@@ -36,6 +36,7 @@
       <nav class="tabs">
         <button data-tab="dashboard" class="active">Dashboard</button>
         <button data-tab="schedule">Schedule</button>
+        <button data-tab="offline">Offline reports</button>
         <button data-tab="events">Events</button>
         <button data-tab="system">System</button>
       </nav>
@@ -51,6 +52,15 @@
           <select id="sched-console"></select>
         </label>
         <div id="sched-editor"></div>
+      </section>
+
+      <section id="tab-offline" class="tab" hidden>
+        <p class="muted">These are reports received by the Hub, not proof of when play or authorization occurred. An empty list does not prove there was no offline activity. Usage without verifiable dates remains unresolved.</p>
+        <label class="row">Console
+          <select id="offline-console"></select>
+        </label>
+        <button id="offline-refresh">Refresh reports</button>
+        <div id="offline-reports" aria-live="polite"></div>
       </section>
 
       <section id="tab-events" class="tab" hidden>

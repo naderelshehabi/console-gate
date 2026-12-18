@@ -10,6 +10,7 @@ var state = {
   schedConsole: null,
   ws: null,
   poll: null,
+  offlineRequest: 0,
 };
 
 /* ---------- helpers ---------- */
@@ -92,6 +93,8 @@ function login(pin) {
 $('logout').onclick = function () {
   localStorage.removeItem('cg_token'); localStorage.removeItem('cg_pin');
   state.token = null; state.pinSession = null;
+  state.offlineRequest++;
+  $('offline-reports').textContent = '';
   if (state.ws) state.ws.close();
   showAuth('login');
 };
@@ -119,7 +122,8 @@ for (var i = 0; i < tabs.length; i++) {
     for (var j = 0; j < tabs.length; j++) tabs[j].classList.remove('active');
     this.classList.add('active');
     var name = this.getAttribute('data-tab');
-    ['dashboard', 'schedule', 'events', 'system'].forEach(function (t) { show('tab-' + t, t === name); });
+    ['dashboard', 'schedule', 'offline', 'events', 'system'].forEach(function (t) { show('tab-' + t, t === name); });
+    if (name === 'offline') { populateOfflineConsoles(); loadOfflineReports(); }
     if (name === 'system') loadSystem();
     if (name === 'events') loadEvents();
   };
@@ -305,6 +309,61 @@ function saveSchedule() {
     api('PUT', '/flags/' + id, flags, true),
   ]).then(function () { toast('Schedule saved'); refreshConsoles(); }).catch(onAuthError);
 }
+
+/* ---------- offline reports ---------- */
+function populateOfflineConsoles() {
+  var select = $('offline-console'), selected = select.value;
+  select.innerHTML = '';
+  state.consoles.forEach(function (c) {
+    var option = document.createElement('option');
+    option.value = c.console.id;
+    option.textContent = c.console.name;
+    select.appendChild(option);
+  });
+  if (state.consoles.some(function (c) { return c.console.id === selected; })) select.value = selected;
+}
+
+function loadOfflineReports() {
+  var id = $('offline-console').value;
+  var out = $('offline-reports');
+  var request = ++state.offlineRequest;
+  out.textContent = id ? 'Loading reports…' : 'No console selected.';
+  if (!id) return Promise.resolve();
+  var path = '/consoles/' + encodeURIComponent(id);
+  return Promise.all([
+    api('GET', path + '/usage-reports', undefined, true),
+    api('GET', path + '/offline-overrides', undefined, true),
+  ]).then(function (results) {
+    if (request !== state.offlineRequest) return;
+    var reports = results[0].reports, overrides = results[1].overrides;
+    if (!Array.isArray(reports) || !Array.isArray(overrides)) throw new Error('Invalid report response');
+    out.textContent = '';
+    var usageTitle = document.createElement('h3'); usageTitle.textContent = 'Usage reports'; out.appendChild(usageTitle);
+    if (!reports.length) {
+      var noUsage = document.createElement('p'); noUsage.textContent = 'No usage reports received.'; out.appendChild(noUsage);
+    }
+    reports.forEach(function (r) {
+      var row = document.createElement('p');
+      row.textContent = r.minutes + ' min; date unverified; received by Hub ' + fmtClock(r.receivedAt) + '; ID ' + r.reportId;
+      out.appendChild(row);
+    });
+    var overrideTitle = document.createElement('h3'); overrideTitle.textContent = 'Offline authorizations'; out.appendChild(overrideTitle);
+    if (!overrides.length) {
+      var noOverrides = document.createElement('p'); noOverrides.textContent = 'No offline authorizations received.'; out.appendChild(noOverrides);
+    }
+    overrides.forEach(function (r) {
+      var row = document.createElement('p');
+      row.textContent = r.durationMinutes + ' min authorized; received by Hub ' + fmtClock(r.receivedAt) + '; ID ' + r.overrideId;
+      out.appendChild(row);
+    });
+  }).catch(function (e) {
+    if (request !== state.offlineRequest) return;
+    out.textContent = 'Could not load offline reports: ' + String(e.message || e);
+    if (e.status === 401 || e.status === 403) onAuthError(e);
+  });
+}
+$('offline-console').onchange = loadOfflineReports;
+$('offline-refresh').onclick = loadOfflineReports;
 
 /* ---------- events ---------- */
 function loadEvents() {
